@@ -1,0 +1,420 @@
+{
+  "name": "Lead Qualifier & Auto-Responder",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "id": "lead-1111-1111-1111-111111111111",
+      "name": "Receive Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "lead-qualifier-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize Input Node\n// Supports: direct JSON, Typeform form_response, common field aliases\n\nconst body = $input.first().json.body || $input.first().json;\n\nconst pick = (obj, ...keys) => {\n  for (const k of keys) {\n    if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return String(obj[k]);\n  }\n  return '';\n};\n\nlet lead = {};\nlet source = pick(body, 'source') || 'webhook';\n\nif (body.form_response) {\n  // Typeform shape\n  source = 'typeform';\n  const answers = body.form_response.answers || [];\n  for (const a of answers) {\n    const ref = ((a.field && (a.field.ref || a.field.title)) || '').toLowerCase();\n    const value = a.text || a.email || a.phone_number\n      || (a.choice && a.choice.label) \n      || (a.choices && a.choices.labels && a.choices.labels.join(', '))\n      || a.number || a.boolean || '';\n    if (!value) continue;\n    if (ref.includes('email'))    lead.email   = lead.email   || String(value);\n    else if (ref.includes('phone'))    lead.phone   = lead.phone   || String(value);\n    else if (ref.includes('company') || ref.includes('organization')) lead.company = lead.company || String(value);\n    else if (ref.includes('message') || ref.includes('comment') || ref.includes('inquiry')) lead.message = lead.message || String(value);\n    else if (ref.includes('name'))     lead.name    = lead.name    || String(value);\n  }\n} else {\n  // Generic shape with common aliases\n  lead.name    = pick(body, 'name', 'full_name', 'fullName', 'firstName', 'first_name');\n  const last   = pick(body, 'lastName', 'last_name');\n  if (last) lead.name = (lead.name + ' ' + last).trim();\n  lead.email   = pick(body, 'email', 'email_address', 'emailAddress');\n  lead.company = pick(body, 'company', 'organization', 'business', 'company_name');\n  lead.phone   = pick(body, 'phone', 'phone_number', 'phoneNumber');\n  lead.message = pick(body, 'message', 'comment', 'comments', 'inquiry', 'details', 'notes');\n  lead.website = pick(body, 'website', 'url', 'companyWebsite');\n  lead.role    = pick(body, 'role', 'title', 'jobTitle', 'job_title');\n}\n\nlead.source = source;\n\n// Validation\nconst errors = [];\nif (!lead.email) {\n  errors.push('email is required');\n} else {\n  const emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\n  if (!emailRegex.test(lead.email)) errors.push('email is invalid');\n}\nif (!lead.message || lead.message.length < 5) {\n  errors.push('message is required (min 5 characters)');\n}\nif (lead.message && lead.message.length > 10000) {\n  errors.push('message is too long (max 10000 characters)');\n}\n\nif (errors.length > 0) {\n  return [{\n    json: {\n      valid: false,\n      errors,\n      partial_lead: lead\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    valid: true,\n    lead,\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "lead-2222-2222-2222-222222222222",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "valid-check",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "lead-3333-3333-3333-333333333333",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.3-70b-versatile\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert B2B Sales Development Representative qualifying inbound leads. Analyze the lead and return a structured assessment.\\n\\nIntent score rubric (1-10):\\n- 10: Explicit buying signals - asking for pricing/demo, has budget, decision-maker, urgent timeline.\\n- 9: Strong intent, specific timeline, clear use case, evaluating vendors.\\n- 8: Active evaluation, comparing solutions, asking detailed feature questions.\\n- 7: High interest, specific pain point, asking how product solves their problem.\\n- 5-6: Curious, exploratory questions, no clear timeline or budget.\\n- 3-4: General inquiry, vague need, possibly researching for future.\\n- 1-2: Spam, off-topic, student/personal use, irrelevant.\\n\\nMap score to lead_quality: 7-10 = hot, 5-6 = warm, 1-4 = cold.\\n\\nNever invent facts. If something is unclear, use empty string or 'unknown'. Be skeptical and accurate; do not inflate scores.\\n\\nReturn ONLY valid JSON in this EXACT structure (no markdown, no commentary, no code fences):\\n{\\n  \\\"intent_score\\\": 0,\\n  \\\"score_reasoning\\\": \\\"\\\",\\n  \\\"lead_quality\\\": \\\"cold\\\",\\n  \\\"estimated_company_size\\\": \\\"unknown\\\",\\n  \\\"use_case\\\": \\\"\\\",\\n  \\\"urgency\\\": \\\"low\\\",\\n  \\\"role_inferred\\\": \\\"\\\",\\n  \\\"industry_inferred\\\": \\\"\\\",\\n  \\\"buying_signals\\\": [],\\n  \\\"objections_or_concerns\\\": [],\\n  \\\"recommended_response_tone\\\": \\\"consultative\\\",\\n  \\\"suggested_subject_line\\\": \\\"\\\",\\n  \\\"key_talking_points\\\": [],\\n  \\\"next_step_recommendation\\\": \\\"nurture_sequence\\\",\\n  \\\"personalized_opening\\\": \\\"\\\"\\n}\\n\\nestimated_company_size must be one of: 1-10, 11-50, 51-200, 201-1000, 1000+, unknown\\nurgency must be one of: high, medium, low\\nrecommended_response_tone must be one of: consultative, informative, enterprise, friendly\\nnext_step_recommendation must be one of: demo, discovery_call, send_pricing, send_resources, nurture_sequence, disqualify\\n\\npersonalized_opening: 1-2 sentence email opening that mirrors their language and acknowledges their specific situation. Use their name if provided.\\nkey_talking_points: 3-5 short points the sales rep should mention in a reply.\\nsuggested_subject_line: a concrete, specific subject line tailored to their inquiry.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify(JSON.stringify($json.lead)) }}\n    }\n  ],\n  \"temperature\": 0.2,\n  \"max_tokens\": 1500,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "lead-4444-4444-4444-444444444444",
+      "name": "Qualify with AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI Output Node\n// Normalizes the qualification response and clamps fields to allowed values\n\nconst response = $input.first().json;\nconst lead = $('Normalize Input').first().json.lead;\n\nif (response.error) {\n  return [{\n    json: {\n      success: false,\n      errorCode: 'AI_API_ERROR',\n      message: response.error.message || 'AI service error',\n      details: response.error,\n      lead\n    }\n  }];\n}\nif (!response.choices || !response.choices[0]) {\n  return [{ json: { success: false, errorCode: 'AI_INVALID_RESPONSE', message: 'No completion', lead } }];\n}\n\nlet parsed;\ntry {\n  let cleaned = response.choices[0].message.content.trim();\n  cleaned = cleaned.replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```\\s*$/i, '');\n  parsed = JSON.parse(cleaned);\n} catch (err) {\n  return [{ json: { success: false, errorCode: 'AI_PARSE_ERROR', message: err.message, raw: response.choices[0].message.content, lead } }];\n}\n\nconst clamp = (val, allowed, fallback) =>\n  allowed.includes(String(val).toLowerCase()) ? String(val).toLowerCase() : fallback;\nconst asString = (v) => (typeof v === 'string' ? v : '');\nconst asArray  = (v) => (Array.isArray(v) ? v : []);\n\nlet score = parseInt(parsed.intent_score, 10);\nif (Number.isNaN(score)) score = 0;\nscore = Math.max(0, Math.min(10, score));\n\nconst quality = score >= 7 ? 'hot' : (score >= 5 ? 'warm' : 'cold');\n\nconst data = {\n  intent_score: score,\n  score_reasoning: asString(parsed.score_reasoning),\n  lead_quality: quality,\n  estimated_company_size: clamp(parsed.estimated_company_size, ['1-10','11-50','51-200','201-1000','1000+','unknown'], 'unknown'),\n  use_case: asString(parsed.use_case),\n  urgency: clamp(parsed.urgency, ['high','medium','low'], 'low'),\n  role_inferred: asString(parsed.role_inferred),\n  industry_inferred: asString(parsed.industry_inferred),\n  buying_signals: asArray(parsed.buying_signals).filter(Boolean).map(asString),\n  objections_or_concerns: asArray(parsed.objections_or_concerns).filter(Boolean).map(asString),\n  recommended_response_tone: clamp(parsed.recommended_response_tone, ['consultative','informative','enterprise','friendly'], 'consultative'),\n  suggested_subject_line: asString(parsed.suggested_subject_line),\n  key_talking_points: asArray(parsed.key_talking_points).filter(Boolean).map(asString),\n  next_step_recommendation: clamp(parsed.next_step_recommendation, ['demo','discovery_call','send_pricing','send_resources','nurture_sequence','disqualify'], 'nurture_sequence'),\n  personalized_opening: asString(parsed.personalized_opening)\n};\n\nreturn [{\n  json: {\n    success: true,\n    lead,\n    data,\n    qualified_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "lead-5555-5555-5555-555555555555",
+      "name": "Parse AI Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Source": "={{ $('Normalize Input').first().json.lead.source }}",
+            "Name": "={{ $('Normalize Input').first().json.lead.name }}",
+            "Email": "={{ $('Normalize Input').first().json.lead.email }}",
+            "Company": "={{ $('Normalize Input').first().json.lead.company }}",
+            "Phone": "={{ $('Normalize Input').first().json.lead.phone }}",
+            "Message": "={{ $('Normalize Input').first().json.lead.message }}",
+            "Intent Score": "={{ $json.data.intent_score }}",
+            "Lead Quality": "={{ $json.data.lead_quality }}",
+            "Use Case": "={{ $json.data.use_case }}",
+            "Urgency": "={{ $json.data.urgency }}",
+            "Company Size": "={{ $json.data.estimated_company_size }}",
+            "Role": "={{ $json.data.role_inferred }}",
+            "Industry": "={{ $json.data.industry_inferred }}",
+            "Buying Signals": "={{ ($json.data.buying_signals || []).join(' | ') }}",
+            "Concerns": "={{ ($json.data.objections_or_concerns || []).join(' | ') }}",
+            "Next Step": "={{ $json.data.next_step_recommendation }}",
+            "Auto-Replied": "={{ $json.data.intent_score >= 7 ? 'Yes' : 'No' }}",
+            "Score Reasoning": "={{ $json.data.score_reasoning }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "lead-6666-6666-6666-666666666666",
+      "name": "Log to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1340,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "hot-check",
+              "leftValue": "={{ $('Parse AI Output').first().json.data.intent_score }}",
+              "rightValue": 7,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "lead-7777-7777-7777-777777777777",
+      "name": "Is Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Draft Reply Email Node\n// Builds a personalized HTML reply for hot leads\n\n// === EDIT THESE TO MATCH YOUR BUSINESS ===\nconst SENDER_NAME    = 'Alex Morgan';\nconst SENDER_TITLE   = 'Account Executive';\nconst COMPANY_NAME   = 'Acme Solutions';\nconst COMPANY_URL    = 'https://acme.example.com';\nconst CALENDAR_LINK  = 'https://calendly.com/acme-alex/30min';\n// =========================================\n\nconst parsed = $('Parse AI Output').first().json;\nconst lead = parsed.lead;\nconst d = parsed.data;\n\nconst esc = (s) => String(s || '')\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;').replace(/'/g, '&#39;');\n\nconst firstName = (lead.name || '').split(/\\s+/)[0] || 'there';\nconst subject = d.suggested_subject_line || `Re: Your inquiry about ${d.use_case || 'our solution'}`;\n\nconst opening = d.personalized_opening || `Thanks for reaching out${lead.name ? ', ' + firstName : ''}. I'd love to learn more about what you're working on.`;\n\nconst nextStepCta = {\n  demo:            { label: 'Book a 30-min product demo', cta: 'Book a Demo' },\n  discovery_call:  { label: 'Schedule a quick discovery call', cta: 'Schedule a Call' },\n  send_pricing:    { label: 'Discuss pricing tailored to your team', cta: 'Discuss Pricing' },\n  send_resources:  { label: 'Walk through some relevant case studies', cta: 'See Case Studies' },\n  nurture_sequence:{ label: 'Set up a quick intro call', cta: 'Set Up Intro Call' }\n}[d.next_step_recommendation] || { label: 'Hop on a quick call', cta: 'Book a Call' };\n\nconst talkingPointsHtml = (d.key_talking_points || []).slice(0, 5)\n  .map(p => `<li style=\"margin:6px 0;\">${esc(p)}</li>`).join('');\n\nconst concernsAddressed = (d.objections_or_concerns || []).length > 0\n  ? `<p style=\"margin:14px 0;\">I noticed you mentioned ${esc(d.objections_or_concerns.slice(0, 2).join(' and '))}. Happy to walk through how we typically handle that.</p>`\n  : '';\n\nconst html = `<!DOCTYPE html>\n<html><body style=\"font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#1f2937;background:#ffffff;line-height:1.6;\">\n\n  <p style=\"margin:0 0 16px;\">Hi ${esc(firstName)},</p>\n\n  <p style=\"margin:0 0 16px;\">${esc(opening)}</p>\n\n  ${talkingPointsHtml ? `\n  <p style=\"margin:18px 0 8px;\">A few things that often come up in similar conversations:</p>\n  <ul style=\"margin:0 0 18px;padding-left:22px;color:#374151;\">${talkingPointsHtml}</ul>\n  ` : ''}\n\n  ${concernsAddressed}\n\n  <p style=\"margin:18px 0;\">Would you be open to ${nextStepCta.label.toLowerCase()}? I have time this week and next.</p>\n\n  <div style=\"margin:24px 0;\">\n    <a href=\"${CALENDAR_LINK}\" style=\"display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-weight:600;\">${esc(nextStepCta.cta)}</a>\n  </div>\n\n  <p style=\"margin:24px 0 4px;\">Best,</p>\n  <div style=\"color:#1f2937;\">\n    <div style=\"font-weight:600;\">${esc(SENDER_NAME)}</div>\n    <div style=\"color:#6b7280;font-size:14px;\">${esc(SENDER_TITLE)} - ${esc(COMPANY_NAME)}</div>\n    <div style=\"color:#6b7280;font-size:14px;\"><a href=\"${COMPANY_URL}\" style=\"color:#2563eb;text-decoration:none;\">${esc(COMPANY_URL.replace(/^https?:\\/\\//, ''))}</a></div>\n  </div>\n\n  <div style=\"margin-top:32px;padding-top:12px;border-top:1px solid #e5e7eb;color:#9ca3af;font-size:11px;\">\n    This message was personalized using AI. If you'd prefer to talk to a human directly, just reply to this email.\n  </div>\n\n</body></html>`;\n\nreturn [{\n  json: {\n    recipient: lead.email,\n    subject,\n    html,\n    sender_name: SENDER_NAME\n  }\n}];"
+      },
+      "id": "lead-8888-8888-8888-888888888888",
+      "name": "Draft Reply Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.recipient }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "senderName": "={{ $json.sender_name }}"
+        }
+      },
+      "id": "lead-9999-9999-9999-999999999999",
+      "name": "Send Reply Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, lead: $('Parse AI Output').first().json.lead, qualification: $('Parse AI Output').first().json.data, auto_replied: $('Parse AI Output').first().json.data.intent_score >= 7, logged_to_sheet: true, qualified_at: $('Parse AI Output').first().json.qualified_at }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "lead-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "name": "Respond with Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2220,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, message: 'Invalid lead data', errors: $json.errors, partial_lead: $json.partial_lead }) }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "lead-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "name": "Return Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        420
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Receive Lead": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Qualify with AI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qualify with AI": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Output": {
+      "main": [
+        [
+          {
+            "node": "Log to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Sheets": {
+      "main": [
+        [
+          {
+            "node": "Is Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Draft Reply Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond with Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft Reply Email": {
+      "main": [
+        [
+          {
+            "node": "Send Reply Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reply Email": {
+      "main": [
+        [
+          {
+            "node": "Respond with Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Lead Qualifier & Auto-Responder. Accepts inbound leads via webhook, uses Groq AI to score intent 1-10 and extract qualification data, logs every lead to Google Sheets, and auto-sends a personalized reply via Gmail when the score is 7 or higher."
+  },
+  "tags": [
+    {
+      "name": "AI"
+    },
+    {
+      "name": "Sales"
+    },
+    {
+      "name": "Lead Generation"
+    }
+  ]
+}

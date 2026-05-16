@@ -1,0 +1,48 @@
+﻿{
+    "success":  true,
+    "lead":  {
+                 "name":  "Jordan Reeves",
+                 "email":  "fa7793876@gmail.com",
+                 "company":  "FlexPoint SaaS",
+                 "phone":  "+1 415 555 0142",
+                 "message":  "Hi - we are a 120-person Series B SaaS company evaluating workflow automation platforms to replace our existing Zapier setup, which is breaking under our volume. We have budget approved this quarter and need to make a decision in the next 3 weeks. Specifically interested in: rate limits at high volume, SOC 2 compliance, self-hosting options, and whether you support custom Python nodes. Can we set up a technical demo with your solutions engineer this week? My team of 4 engineers would all be on the call.",
+                 "website":  "",
+                 "role":  "VP Engineering",
+                 "source":  "test-script"
+             },
+    "qualification":  {
+                          "intent_score":  10,
+                          "score_reasoning":  "Explicit buying signals: asking for demo, has budget, decision-maker, urgent timeline, and specific technical requirements",
+                          "lead_quality":  "hot",
+                          "estimated_company_size":  "51-200",
+                          "use_case":  "workflow automation",
+                          "urgency":  "high",
+                          "role_inferred":  "VP of Engineering",
+                          "industry_inferred":  "SaaS",
+                          "buying_signals":  [
+                                                 "budget approved",
+                                                 "decision-maker",
+                                                 "urgent timeline",
+                                                 "request for demo"
+                                             ],
+                          "objections_or_concerns":  [
+                                                         "rate limits at high volume",
+                                                         "SOC 2 compliance",
+                                                         "self-hosting options",
+                                                         "custom Python nodes support"
+                                                     ],
+                          "recommended_response_tone":  "consultative",
+                          "suggested_subject_line":  "Technical Demo for Workflow Automation at FlexPoint SaaS",
+                          "key_talking_points":  [
+                                                     "Addressing rate limits and high-volume performance",
+                                                     "SOC 2 compliance and security features",
+                                                     "Self-hosting options and deployment flexibility",
+                                                     "Custom node support, including Python"
+                                                 ],
+                          "next_step_recommendation":  "demo",
+                          "personalized_opening":  "Hi Jordan, I understand that your current Zapier setup is struggling to keep up with your volume, and you\u0027re looking for a more robust workflow automation solution. I\u0027d be happy to set up a technical demo with our solutions engineer to address your specific requirements."
+                      },
+    "auto_replied":  true,
+    "logged_to_sheet":  true,
+    "qualified_at":  "2026-05-15T20:19:00.041Z"
+}
